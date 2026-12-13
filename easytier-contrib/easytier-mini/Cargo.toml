@@ -9,6 +9,7 @@ build = "build.rs"
 
 [dependencies]
 anyhow.workspace = true
+cidr.workspace = true
 easytier = { workspace = true, features = [
     "aes-gcm",
     "dhcp-ipv4",

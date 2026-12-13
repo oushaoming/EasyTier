@@ -3,7 +3,9 @@ use std::{ffi::OsString, path::PathBuf, sync::Arc};
 use anyhow::Context as _;
 use easytier::common::MachineIdOptions;
 use easytier::{
-    common::config::{ConfigFileControl, load_toml_config_from_path},
+    common::config::{
+        ConfigFileControl, ConfigLoader as _, TomlConfigLoader, load_toml_config_from_path,
+    },
     instance::factory::native_compact_instance_manager_with_runtime,
     rpc_service::ReadOnlyApiRpcServer,
     web_client::{WebClientHooks, parse_config_server_endpoint, run_web_client},
@@ -21,10 +23,12 @@ struct RunOptions {
     machine_id: Option<String>,
     hostname: Option<String>,
     secure_mode: bool,
+    proxy_networks: Vec<String>,
 }
 
 const USAGE: &str = "usage: easytier-mini [--config <FILE>] [--config-server <URL>] \
-                     [--machine-id <ID>] [--hostname <NAME>] [--secure-mode]";
+                     [--machine-id <ID>] [--hostname <NAME>] [--secure-mode] \
+                     [--proxy-networks <CIDR>]";
 
 fn required_value(
     args: &mut impl Iterator<Item = OsString>,
@@ -86,12 +90,52 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<Comman
             options.secure_mode = true;
             continue;
         }
+        if arg == "-n" || arg == "--proxy-networks" {
+            let value = required_value(&mut args, "--proxy-networks")?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("--proxy-networks must be valid UTF-8"))?;
+            options
+                .proxy_networks
+                .extend(value.split(',').map(|item| item.trim().to_owned()));
+            continue;
+        }
         anyhow::bail!("unknown argument {arg:?}; {USAGE}");
     }
     if options.config.is_none() && options.config_server.is_none() {
         anyhow::bail!("either --config or --config-server is required; {USAGE}");
     }
+    if !options.proxy_networks.is_empty() && options.config.is_none() {
+        anyhow::bail!("--proxy-networks requires --config; {USAGE}");
+    }
     Ok(Command::Run(options))
+}
+
+fn add_proxy_network_to_config(
+    proxy_network: &str,
+    cfg: &TomlConfigLoader,
+) -> anyhow::Result<()> {
+    let parts: Vec<&str> = proxy_network.split("->").collect();
+    let real_cidr: cidr::Ipv4Cidr = parts[0]
+        .parse()
+        .with_context(|| format!("failed to parse proxy network: {}", parts[0]))?;
+
+    if parts.len() > 2 {
+        anyhow::bail!(
+            "invalid proxy network format: {}, support format: <real_cidr> or <real_cidr>-><mapped_cidr>",
+            proxy_network
+        );
+    }
+
+    let mapped_cidr = match parts.get(1) {
+        Some(mapped) => Some(
+            mapped
+                .parse()
+                .with_context(|| format!("failed to parse mapped network: {}", mapped))?,
+        ),
+        None => None,
+    };
+    cfg.add_proxy_cidr(real_cidr, mapped_cidr)?;
+    Ok(())
 }
 
 fn require_tcp_or_udp(scheme: &str, source: &str) -> anyhow::Result<()> {
@@ -122,7 +166,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     };
     easytier::common::log::init_console()?;
-    let local_config = options
+    let mut local_config = options
         .config
         .as_ref()
         .map(|config_path| {
@@ -130,6 +174,11 @@ async fn main() -> anyhow::Result<()> {
                 .with_context(|| format!("failed to load {}", config_path.display()))
         })
         .transpose()?;
+    if let Some(cfg) = local_config.as_ref() {
+        for proxy_network in options.proxy_networks.iter() {
+            add_proxy_network_to_config(proxy_network, cfg)?;
+        }
+    }
     if let Some(config_server) = options.config_server.as_deref() {
         validate_config_server(config_server)?;
     }
@@ -199,6 +248,27 @@ mod tests {
         };
 
         assert_eq!(options.config, Some(PathBuf::from("mini.toml")));
+    }
+
+    #[test]
+    fn parses_proxy_network_arguments() {
+        let Command::Run(options) = parse_args(
+            [
+                OsString::from("--config"),
+                OsString::from("mini.toml"),
+                OsString::from("-n"),
+                OsString::from("10.1.1.0/24,192.168.1.0/24->192.168.2.0/24"),
+            ]
+            .into_iter(),
+        )
+        .unwrap() else {
+            panic!("expected run command");
+        };
+
+        assert_eq!(
+            options.proxy_networks,
+            vec!["10.1.1.0/24", "192.168.1.0/24->192.168.2.0/24"]
+        );
     }
 
     #[test]

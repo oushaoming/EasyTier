@@ -4,7 +4,7 @@ use anyhow::Context;
 use network_interface::NetworkInterfaceConfig;
 use windows::{
     Win32::{
-        Foundation::{ERROR_FILE_NOT_FOUND, FALSE},
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, FALSE},
         NetworkManagement::WindowsFirewall::{
             INetFwPolicy2, INetFwRule, NET_FW_ACTION_ALLOW, NET_FW_PROFILE2_DOMAIN,
             NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC, NET_FW_RULE_DIR_IN,
@@ -20,11 +20,11 @@ use windows::{
         System::Ole::{SafeArrayCreateVector, SafeArrayPutElement},
         System::Variant::{VARENUM, VARIANT, VT_ARRAY, VT_BSTR, VT_VARIANT},
     },
-    core::{BOOL, BSTR},
+    core::{BOOL, BSTR, HRESULT},
 };
 
 mod tun_name;
-pub(crate) use tun_name::{reserve_tun_name, tun_device_guid};
+pub(crate) use tun_name::{delete_stale_wintun_adapter, reserve_tun_name, tun_device_guid};
 
 pub fn disable_connection_reset<S: AsRawSocket>(socket: &S) -> io::Result<()> {
     let handle = SOCKET(socket.as_raw_socket() as usize);
@@ -228,7 +228,13 @@ pub fn do_add_self_to_firewall_allowlist(inbound: bool) -> anyhow::Result<()> {
 
         // Get rule collection and add new rule
         let rules = policy.Rules()?;
-        rules.Remove(&name)?; // Remove existing rule with same name first
+        // On Windows 7, removing a rule that does not exist fails with
+        // ERROR_NOT_FOUND (0x80070490). Ignore it and add the rule anyway.
+        if let Err(error) = unsafe { rules.Remove(&name) } {
+            if error.code() != HRESULT::from_win32(ERROR_NOT_FOUND) {
+                return Err(error.into());
+            }
+        }
         rules.Add(&rule)?;
     }
 
@@ -369,7 +375,13 @@ fn add_protocol_firewall_rules(
 
             // Get rule collection and add new rule
             let rules = policy.Rules()?;
-            rules.Remove(&name_bstr)?; // Remove existing rule with same name first
+            // On Windows 7, removing a rule that does not exist fails with
+            // ERROR_NOT_FOUND (0x80070490). Ignore it and add the rule anyway.
+            if let Err(error) = unsafe { rules.Remove(&name_bstr) } {
+                if error.code() != HRESULT::from_win32(ERROR_NOT_FOUND) {
+                    return Err(error.into());
+                }
+            }
             rules.Add(&rule)?;
         }
     }

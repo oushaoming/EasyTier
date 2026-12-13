@@ -564,6 +564,15 @@ impl VirtualNic {
                     crate::arch::windows::reserve_tun_name(&self.config.dev_name)?;
                 self.config.dev_name = name;
                 self.name_reservation = Some(reservation);
+
+                // The name reservation guarantees no other instance uses the
+                // name. Remove any adapter left over by a previous run so this
+                // run starts from a clean device state (a stale adapter makes
+                // later configuration fail with ERROR_NOT_FOUND on Win7).
+                let dev_name = self.config.dev_name.clone();
+                if let Err(error) = crate::arch::windows::delete_stale_wintun_adapter(&dev_name, false) {
+                    tracing::warn!(%error, "Failed to remove stale TUN adapter, will try to reuse it.");
+                }
             }
             let dev_name = self.config.dev_name.clone();
 
@@ -1169,6 +1178,15 @@ impl NicCtx {
         // The forwarding tasks own the TUN stream and sink. Wait until both
         // release the device before another NIC with the same name is created.
         self.tasks.shutdown().await;
+
+        // Delete the wintun adapter so the next run starts from a clean
+        // device state. Best effort only; force-closes our own session.
+        #[cfg(target_os = "windows")]
+        if let Some(ifname) = self.backend.ifname().await {
+            if let Err(error) = crate::arch::windows::delete_stale_wintun_adapter(&ifname, true) {
+                tracing::warn!(%error, "Failed to delete TUN adapter on shutdown.");
+            }
+        }
     }
 
     async fn tun_ifname(&self) -> Result<String, Error> {

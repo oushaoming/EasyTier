@@ -120,3 +120,5 @@ strip = true
 inherits = "release"
 opt-level = "z"
 strip = "symbols"
+lto = "fat"
+codegen-units = 1
