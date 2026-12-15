@@ -99,6 +99,14 @@ docker run --rm --security-opt seccomp=unconfined \
 > 峰值内存超过 3.5GB。在 4GB 编译机上强行运行会触发 OOM 连带
 > docker 守护进程崩溃（实测），因此脚本设计为必须显式指定 core。
 
+> 📡 **离线编译**：mini（`all`/`mips`/`mipsel`/`armv7`）的全部依赖已烧进
+> 镜像缓存，脚本强制离线模式（`CARGO_NET_OFFLINE=true`），**无需联网即可
+> 完成编译**（已用 `--network none` 断网容器实测三个架构全部成功）。
+> `core-*` 的 jemalloc 等部分依赖未入缓存，首次编译 core 需要联网；
+> 之后相同依赖走缓存。
+> 注意：若升级源码引入了新依赖，离线编译会报"找不到 crate"，此时临时
+> 联网跑一次（或注释 `build-mini.sh` 中的 `CARGO_NET_OFFLINE` 行）即可补齐缓存。
+
 > ⚠️ `--security-opt seccomp=unconfined` **必须带上**：本环境的
 > Docker 19.03 seccomp 默认策略会拦截新 glibc 的 `clone3` 系统调用，
 > 导致容器内所有线程创建失败（表现为编译莫名崩溃）。
@@ -125,16 +133,17 @@ docker run --rm --security-opt seccomp=unconfined \
 
 ### 步骤 4：获取产物
 
-编译完成后，产物自动出现在 **Windows** 的：
+编译完成后，产物自动出现在 **Windows** 的。文件名自动带上架构与版本号
+（版本从源码 Cargo.toml 动态提取，下例以 2.7.1 为例）：
 
 | 目录 | 内容 |
 |---|---|
-| `G:\Docker_Toolbox\v_data\easytier_build\out\mips-unknown-linux-musl\` | easytier-core、easytier-cli（大端） |
-| `G:\...\out\mipsel-unknown-linux-musl\` | easytier-core、easytier-cli（小端） |
-| `G:\...\out\armv7-unknown-linux-musleabihf\` | easytier-core、easytier-cli（ARMv7 hard-float，树莓派 2-4 等） |
-| `G:\...\out-mini\mips-unknown-linux-musl\` | easytier-mini（大端） |
-| `G:\...\out-mini\mipsel-unknown-linux-musl\` | easytier-mini（小端） |
-| `G:\...\out-mini\armv7-unknown-linux-musleabihf\` | easytier-mini（ARMv7） |
+| `G:\Docker_Toolbox\v_data\easytier_build\out\mips-unknown-linux-musl\` | easytier-core-mips-2.7.1、easytier-cli-mips-2.7.1（大端） |
+| `G:\...\out\mipsel-unknown-linux-musl\` | easytier-core-mipsel-2.7.1、easytier-cli-mipsel-2.7.1（小端） |
+| `G:\...\out\armv7-unknown-linux-musleabihf\` | easytier-core-armv7-2.7.1、easytier-cli-armv7-2.7.1（ARMv7 hard-float，树莓派 2-4 等） |
+| `G:\...\out-mini\mips-unknown-linux-musl\` | easytier-mini-mips-2.7.1（大端） |
+| `G:\...\out-mini\mipsel-unknown-linux-musl\` | easytier-mini-mipsel-2.7.1（小端） |
+| `G:\...\out-mini\armv7-unknown-linux-musleabihf\` | easytier-mini-armv7-2.7.1（ARMv7） |
 
 ### 步骤 5：验证产物格式
 
@@ -147,8 +156,8 @@ docker run --rm --security-opt seccomp=unconfined \
 正确输出应类似：
 
 ```
-easytier-core:  ELF 32-bit MSB executable, MIPS, MIPS32 rel2, statically linked, stripped
-easytier-mini:  ELF 32-bit LSB executable, MIPS, MIPS32 rel2, statically linked, stripped
+easytier-core-mips-2.7.1:  ELF 32-bit MSB executable, MIPS, MIPS32 rel2, statically linked, stripped
+easytier-mini-mipsel-2.7.1:  ELF 32-bit LSB executable, MIPS, MIPS32 rel2, statically linked, stripped
 ```
 
 MSB = 大端（mips），LSB = 小端（mipsel）。
@@ -174,7 +183,7 @@ docker run --rm --security-opt seccomp=unconfined -v /c/v_data/easytier_build:/d
 | 编译启动即失败，日志大量 `thread 'xxx' panicked ... failed to spawn thread` | 忘了 `--security-opt seccomp=unconfined`，补上该参数重跑 |
 | SSH 断开后编译中断 | `docker run` 前台运行会随会话终止，长任务用 nohup 后台方式（见步骤 2） |
 | 提示"已有编译任务在运行" | 上一个编译容器还在跑（锁 `/data/compile.lock`）；确认无任务后删除锁文件：`rm /c/v_data/easytier_build/compile.lock` |
-| cargo 拉取 GitHub 依赖超时 | 镜像内已配置 gh-proxy 加速；如仍失败多为网络抖动，直接重跑该目标构建（cargo 有断点缓存） |
+| cargo 拉取依赖超时/离线报找不到 crate | mini 依赖已内置镜像缓存，正常离线；若源码升级引入新依赖，联网跑一次补齐缓存（gh-proxy 已配置加速） |
 | `error: can't find crate for core` | 工具链异常，检查镜像是否完整导入（`rustup toolchain list` 应有 1.95） |
 | 磁盘满 | 虚拟机磁盘用 `df -h` 查看；清理旧的 docker 容器/镜像层 `docker system prune` |
 | 编译卡住不动 | 正常，链接阶段可达 5-10 分钟无输出；另开 SSH 会话 `docker ps` 确认容器在跑、`top` 确认 CPU 占用 |
@@ -205,9 +214,9 @@ set -euxo pipefail
 TARGET="$1"
 
 case "$TARGET" in
-  mips-unknown-linux-musl)        T_MUSL="mips-unknown-linux-muslsf" ;;
-  mipsel-unknown-linux-musl)      T_MUSL="mipsel-unknown-linux-muslsf" ;;
-  armv7-unknown-linux-musleabihf) T_MUSL="armv7-unknown-linux-musleabihf" ;;
+  mips-unknown-linux-musl)        T_MUSL="mips-unknown-linux-muslsf"; SHORT="mips" ;;
+  mipsel-unknown-linux-musl)      T_MUSL="mipsel-unknown-linux-muslsf"; SHORT="mipsel" ;;
+  armv7-unknown-linux-musleabihf) T_MUSL="armv7-unknown-linux-musleabihf"; SHORT="armv7" ;;
   *) echo "unsupported target: $TARGET" >&2; exit 1 ;;
 esac
 
@@ -227,12 +236,20 @@ cargo build -r --target "$TARGET" -Z build-std=std,panic_abort --package=easytie
 BIN_DIR="target/$TARGET/release"
 STRIP="/opt/musl_gcc/$T_MUSL/bin/${T_MUSL}-strip"
 
+# 从工作区 Cargo.toml 提取版本号，产物命名 easytier-core/cli-<架构>-<版本>
+VER=$(sed -n 's/^version *= *"\([^"]*\)"/\1/p' /work/EasyTier/easytier/Cargo.toml | head -1 | tr -d '\r')
+
 OUT="/data/out/$TARGET"
 mkdir -p "$OUT"
 for BIN in "$BIN_DIR/easytier-core" "$BIN_DIR/easytier-cli"; do
   if [[ -f "$BIN" ]]; then
     "$STRIP" "$BIN"
-    cp -a "$BIN" "$OUT/"
+    if [[ -n "$VER" ]]; then
+      BASENAME=$(basename "$BIN")
+      cp -a "$BIN" "$OUT/${BASENAME}-${SHORT}-${VER}"
+    else
+      cp -a "$BIN" "$OUT/"
+    fi
   fi
 done
 ls -lh "$OUT"
@@ -240,7 +257,7 @@ ls -lh "$OUT"
 
 ## 六、镜像的导出与迁移
 
-把编译环境打包带走（镜像约 2.8GB）：
+把编译环境打包带走（镜像约 4.6GB，含全部 mini 依赖缓存，支持离线编译）：
 
 ```bash
 docker save easytier-cross-builder:mipsamrv7 -o /c/v_data/easytier-builder.tar
@@ -256,5 +273,6 @@ docker save easytier-cross-builder:mipsamrv7 -o /c/v_data/easytier-builder.tar
 | musl 交叉工具链 | `/opt/musl_gcc/mips-unknown-linux-muslsf`、`/opt/musl_gcc/mipsel-unknown-linux-muslsf`（含 libgcc 兼容补丁）、`/opt/musl_gcc/armv7-unknown-linux-musleabihf`，strip 就在这里面；rust target 均已通过 rustup 安装 |
 | protoc | 3.35.1（/usr/local/bin/protoc，protobuf 代码生成必需） |
 | libclang | bindgen 依赖 |
+| cargo 依赖缓存 | `/usr/local/cargo/registry`（约 1.9GB，mini 三架构全量依赖）；mini 编译强制离线（build-mini.sh 内 `CARGO_NET_OFFLINE=true`） |
 | git 加速 | `url.gh-proxy.com.insteadOf github.com` 已配置 |
 | apt 源 | 已处理密钥问题（trusted=yes），可正常 apt-get install |

@@ -12,10 +12,9 @@ use windows::{
             },
             PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
         },
-        System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
         System::Threading::{CreateMutexExW, SYNCHRONIZATION_SYNCHRONIZE},
     },
-    core::{GUID, HSTRING, PCWSTR, s, w},
+    core::{HSTRING, w},
 };
 use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
 
@@ -56,56 +55,6 @@ fn reserve_name(name: &str) -> anyhow::Result<Option<OwnedHandle>> {
 pub(crate) fn tun_device_guid(name: &str) -> uuid::Uuid {
     let identity = format!("https://easytier.rs/wintun/{}", name.to_lowercase());
     uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, identity.as_bytes())
-}
-
-/// Delete a wintun adapter by name, best effort.
-///
-/// A stale adapter left by a previous run can make later configuration steps
-/// fail with ERROR_NOT_FOUND on Windows 7, so remove it on startup and
-/// shutdown to keep the device state clean.
-pub(crate) fn delete_stale_wintun_adapter(name: &str, force_close: bool) -> anyhow::Result<()> {
-    unsafe {
-        let module = match GetModuleHandleW(w!("wintun.dll")) {
-            Ok(module) => module,
-            Err(_) => LoadLibraryW(w!("wintun.dll"))?,
-        };
-        let Some(open_adapter) = GetProcAddress(module, s!("WintunOpenAdapterW")) else {
-            anyhow::bail!("WintunOpenAdapterW not found in wintun.dll");
-        };
-        let Some(close_adapter) = GetProcAddress(module, s!("WintunCloseAdapterW")) else {
-            anyhow::bail!("WintunCloseAdapterW not found in wintun.dll");
-        };
-        let Some(delete_adapter) = GetProcAddress(module, s!("WintunDeleteAdapterW")) else {
-            anyhow::bail!("WintunDeleteAdapterW not found in wintun.dll");
-        };
-        let open_adapter: unsafe extern "system" fn(*const GUID, PCWSTR) -> *mut core::ffi::c_void =
-            std::mem::transmute(open_adapter);
-        let close_adapter: unsafe extern "system" fn(*mut core::ffi::c_void) =
-            std::mem::transmute(close_adapter);
-        let delete_adapter: unsafe extern "system" fn(PCWSTR, i32, *mut i32) -> i32 =
-            std::mem::transmute(delete_adapter);
-
-        let wide_name = HSTRING::from(name);
-        let adapter = open_adapter(std::ptr::null(), PCWSTR(wide_name.as_ptr()));
-        if adapter.is_null() {
-            // No adapter with this name exists; nothing to clean up.
-            return Ok(());
-        }
-        close_adapter(adapter);
-        let mut reboot_required = 0;
-        if delete_adapter(
-            PCWSTR(wide_name.as_ptr()),
-            force_close as i32,
-            &mut reboot_required,
-        ) == 0
-        {
-            anyhow::bail!(
-                "failed to delete wintun adapter {name}: {:?}",
-                GetLastError()
-            );
-        }
-    }
-    Ok(())
 }
 
 fn interface_name_conflicts(name: &str) -> anyhow::Result<bool> {
