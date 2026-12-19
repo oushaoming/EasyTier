@@ -207,6 +207,34 @@ func TestOriginAllowed(t *testing.T) {
 	}
 }
 
+// TestRpcAddress 节点地址整理：IP 原样透传；域名先解析，多记录优先 IPv4，
+// 仅 IPv6 时加方括号；解析失败报明确错误（easytier-cli 的 --rpc-portal
+// 不接受域名，报 invalid socket address syntax）。
+func TestRpcAddress(t *testing.T) {
+	if a, e := rpcAddress(context.Background(), "127.0.0.1:15888"); e != nil || a != "127.0.0.1:15888" {
+		t.Fatal(a, e)
+	}
+	orig := lookupHost
+	defer func() { lookupHost = orig }()
+	lookupHost = func(ctx context.Context, host string) ([]string, error) {
+		if host != "ddns.example.com" {
+			t.Fatalf("unexpected host %q", host)
+		}
+		return []string{"2001:db8::1", "192.0.2.5"}, nil
+	}
+	if a, e := rpcAddress(context.Background(), "ddns.example.com:15888"); e != nil || a != "192.0.2.5:15888" {
+		t.Fatal(a, e)
+	}
+	lookupHost = func(ctx context.Context, host string) ([]string, error) { return []string{"2001:db8::1"}, nil }
+	if a, e := rpcAddress(context.Background(), "v6.example.com:15888"); e != nil || a != "[2001:db8::1]:15888" {
+		t.Fatal(a, e)
+	}
+	lookupHost = func(ctx context.Context, host string) ([]string, error) { return nil, fmt.Errorf("no such host") }
+	if _, e := rpcAddress(context.Background(), "bad.example.com:15888"); e == nil || !strings.Contains(e.Error(), "解析失败") {
+		t.Fatal(e)
+	}
+}
+
 func TestCatalog(t *testing.T) {
 	app := fake()
 	for _, g := range groups {
@@ -215,7 +243,7 @@ func TestCatalog(t *testing.T) {
 				q := Request{Group: g.ID, Action: a.ID, Output: "json", Values: map[string]string{}}
 				for _, f := range a.Fields {
 					if f.Required {
-						if _, e := app.build(Request{Group: g.ID, Action: a.ID, Output: "json", Preview: true}); e == nil {
+						if _, e := app.build(context.Background(), Request{Group: g.ID, Action: a.ID, Output: "json", Preview: true}); e == nil {
 							t.Error("missing field accepted")
 						}
 						v := f.Hint
@@ -226,18 +254,18 @@ func TestCatalog(t *testing.T) {
 					}
 				}
 				if a.Write {
-					if _, e := app.build(q); e == nil {
+					if _, e := app.build(context.Background(), q); e == nil {
 						t.Fatal("unconfirmed write")
 					}
 					q.Confirm = true
 					if g.ID == "service" {
-						if _, e := app.build(q); e == nil {
+						if _, e := app.build(context.Background(), q); e == nil {
 							t.Fatal("service lock bypass")
 						}
 					}
 				}
 				q.Preview = true
-				args, e := app.build(q)
+				args, e := app.build(context.Background(), q)
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -288,7 +316,7 @@ func TestArgs(t *testing.T) {
 		{"port-forward", "remove", map[string]string{"protocol": "udp", "bind": "127.0.0.1:9999"}, "port-forward remove udp 127.0.0.1:9999"},
 	} {
 		q := Request{Group: tc.g, Action: tc.a, Values: tc.v, Preview: true, Output: "json"}
-		args, err := app.build(q)
+		args, err := app.build(context.Background(), q)
 		if err != nil || strings.Join(args[4:], " ") != tc.want {
 			t.Fatal(args, err)
 		}
@@ -624,7 +652,7 @@ func TestReject(t *testing.T) {
 		{Group: "connector", Action: "remove", Confirm: true, Values: map[string]string{"url": "--help"}},
 	} {
 		q.Output = "json"
-		if _, e := app.build(q); e == nil {
+		if _, e := app.build(context.Background(), q); e == nil {
 			t.Fatal(q)
 		}
 	}

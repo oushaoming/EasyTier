@@ -235,7 +235,8 @@ func canPerform(role, groupID, actionID string) bool {
 }
 
 // parseHostPort 校验 "主机:端口" 形式的节点地址。主机可以是 IPv4/IPv6
-// 或域名（easytier-cli 的 --rpc-portal 支持域名解析），返回端口号。
+// 或域名（执行前由 rpcAddress 解析为 IP，easytier-cli 的 --rpc-portal
+// 仅接受 IP:端口），返回端口号。
 func parseHostPort(s string) (int, error) {
 	host, portStr, err := net.SplitHostPort(s)
 	if err != nil {
@@ -269,7 +270,39 @@ func hasOption(options []string, v string) bool {
 	return false
 }
 
-func (app App) build(r Request) ([]string, error) {
+// lookupHost DNS 解析入口，测试中可替换。
+var lookupHost = net.DefaultResolver.LookupHost
+
+// rpcAddress 把节点地址整理为可交给 easytier-cli 的形式：--rpc-portal
+// 仅接受 IP:端口（域名会报 invalid socket address syntax），域名在此
+// 先行 DNS 解析，多记录时优先 IPv4。预览与实际执行都走此函数，
+// DDNS 域名每次执行都重新解析。
+func rpcAddress(ctx context.Context, addr string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr, nil // 格式已由配置校验保证，异常形式交给 CLI 报错兜底
+	}
+	if net.ParseIP(host) != nil {
+		return addr, nil
+	}
+	ips, err := lookupHost(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return "", fmt.Errorf("节点域名 %q 解析失败（请检查 DNS 或改用 IP 地址）: %v", host, err)
+	}
+	ip := ""
+	for _, a := range ips {
+		if p := net.ParseIP(a); p != nil && p.To4() != nil {
+			ip = a
+			break
+		}
+	}
+	if ip == "" {
+		ip = ips[0]
+	}
+	return net.JoinHostPort(ip, port), nil
+}
+
+func (app App) build(ctx context.Context, r Request) ([]string, error) {
 	if r.Node < 0 || r.Node >= len(app.Nodes) || r.Output != "json" && r.Output != "table" || r.InstanceID != "" && r.InstanceName != "" {
 		return nil, errors.New("节点、实例或输出格式无效")
 	}
@@ -298,7 +331,11 @@ func (app App) build(r Request) ([]string, error) {
 			return nil, errors.New("本机服务修改已关闭，请在配置中开启 allowServiceChanges")
 		}
 	}
-	args := []string{"--rpc-portal", app.Nodes[r.Node].Address, "--output", r.Output}
+	rpc, err := rpcAddress(ctx, app.Nodes[r.Node].Address)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"--rpc-portal", rpc, "--output", r.Output}
 	if r.Verbose {
 		args = append(args, "--verbose")
 	}
@@ -391,7 +428,7 @@ func (b *limited) Write(p []byte) (int, error) {
 	return n, nil
 }
 func (app App) run(ctx context.Context, r Request) Result {
-	args, err := app.build(r)
+	args, err := app.build(ctx, r)
 	if err != nil {
 		return Result{Error: err.Error()}
 	}

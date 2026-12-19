@@ -81,7 +81,7 @@ docker run --rm --security-opt seccomp=unconfined -v "$PWD":/src -w /src \
 ```
 
 - `listen` 是浏览器访问地址。默认 `-mode local` 只允许回环 IP（本机可信环境）；`-mode remote` 允许远程访问，此时依赖登录认证。**账号认证与角色**：首次运行自动创建内置管理员 admin/admin123（accounts.json，与 exe 同目录，初始登录强制改密）。三级角色：viewer 只读、operator 日常运维（系统工具写操作除外）、admin 全部；创建账号可选 viewer/operator，提升 admin 用"修改角色"。忘记密码时把 accounts.json 中对应用户的 `salt`/`hash` 字段清空并重启，密码自动恢复为 admin123（admin 强制改密，普通账号不强制），详见 `docs/账号与远程模式说明.md`。
-- `nodes` 是 CLI 的 RPC 目标列表，首项为默认值。第二项是文档示例，请换成可达的真实 RPC 地址。切换目标会重置实例选择。不要把 RPC 端口直接暴露在公网。
+- `nodes` 是 CLI 的 RPC 目标列表，首项为默认值。第二项是文档示例，请换成可达的真实 RPC 地址。地址支持域名（含 DDNS），WebUI 执行命令前会自动解析为 IP 传给 CLI（easytier-cli 的 `--rpc-portal` 仅接受 IP:端口），DDNS 地址每次执行都会重新解析。切换目标会重置实例选择。不要把 RPC 端口直接暴露在公网。
 - 右上角参数按钮可选实例名称或 UUID、JSON 或 table 输出、详细模式和禁用列截断。默认范围由 CLI 决定，可能涉及多个实例。修改前请在确认框核对范围。
 - `timeoutSeconds` 允许 1 到 600 秒。STUN 可能用时约 25 秒。请求超时后，先查询实际状态再决定是否重试。
 - `allowServiceChanges` 默认关闭，仅限制系统服务修改。开启后允许安装、卸载、启动和停止 Web UI 所在计算机的服务，可能需要管理员权限。安装时 Core 参数每行一个，参数名和值分行，不要加 shell 引号。STUN 也从本机发起。
