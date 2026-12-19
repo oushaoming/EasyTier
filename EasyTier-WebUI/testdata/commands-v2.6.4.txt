@@ -1,0 +1,40 @@
+acl stats
+connector add
+connector list
+connector remove
+credential generate
+credential list
+credential revoke
+gen-autocomplete
+logger get
+logger set
+mapped-listener add
+mapped-listener list
+mapped-listener remove
+node config
+node info
+peer ipv6
+peer list
+peer list-foreign
+peer list-global-foreign
+peer-center
+port-forward add
+port-forward list
+port-forward remove
+proxy
+route dump
+route list
+service install
+service start
+service status
+service stop
+service uninstall
+stats prometheus
+stats show
+stun
+vpn-portal
+whitelist clear-tcp
+whitelist clear-udp
+whitelist set-tcp
+whitelist set-udp
+whitelist show

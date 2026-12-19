@@ -1,0 +1,12 @@
+{
+  "listen": "127.0.0.1:18888",
+  "cli": "easytier-cli",
+  "timeoutSeconds": 30,
+  "allowServiceChanges": false,
+  "nodes": [
+    {
+      "name": "本机节点",
+      "address": "127.0.0.1:15888"
+    }
+  ]
+}

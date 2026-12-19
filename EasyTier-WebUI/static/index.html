@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EasyTier · 节点控制台</title><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head>
+<body>
+<aside><div class="brand"><svg width="34" height="34" viewBox="0 0 36 36"><rect width="36" height="36" fill="#2663ed" rx="10"/><path stroke="#fff" stroke-width="2.4" fill="none" d="M10 12L26 9 16 26Z"/><g fill="white"><circle cx="10" cy="12" r="3.8"/><circle cx="26" cy="9" r="3.8"/><circle cx="16" cy="26" r="3.8"/></g></svg>EasyTier <small>CLI</small></div><nav></nav></aside>
+<div id="shade"></div>
+<main><header><button id="menu" aria-label="菜单"></button><div id="crumb"></div><span class="grow"></span><span id="demo" hidden>离线演示</span><label class="target"><span id="server"></span><select aria-label="目标节点" id="node"></select></label><button id="settings" title="实例与全局参数"></button></header>
+<section>
+<div class="headline"><div><h1></h1><div id="subtitle"></div></div><button id="run" class="primary"></button></div>
+<div id="notice"></div><div id="tabs"></div>
+<form id="fields"></form>
+<div id="result" aria-live="polite"></div>
+<div id="command" hidden><span id="term"></span><code></code><button id="copyCmd" title="复制命令"></button></div>
+</section></main>
+<dialog id="options"><form id="prefs"><h2>实例与全局参数</h2>
+<label>实例选择<select id="mode"><option value="">默认范围</option><option value="InstanceName">按名称</option><option value="InstanceID">按 UUID</option></select></label>
+<label id="instanceBox" hidden>实例名称或 UUID<input id="instance"></label>
+<label>CLI 输出格式<select id="format"><option value="json">JSON · 自动可视化</option><option value="table">Table · 原始表格</option></select></label>
+<label class="check"><input type="checkbox" id="verbose">详细输出（--verbose）</label>
+<label class="check"><input type="checkbox" id="full">不截断列（--no-trunc）</label>
+<footer><button type="button" data-close>取消</button><button class="primary">应用</button></footer></form></dialog>
+<dialog id="confirm"><h2>确认修改</h2><p id="scope"></p><pre id="preview"></pre><footer><button data-close>取消</button><button id="approve" class="danger">确认执行</button></footer></dialog>
+<dialog id="detail"><h2>记录详情</h2><pre></pre><footer><button data-close>关闭</button></footer></dialog>
+<div id="toast" hidden></div>
+</body></html>
