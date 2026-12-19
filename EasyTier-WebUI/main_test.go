@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -88,7 +90,7 @@ func TestConfig(t *testing.T) {
 		if err := os.WriteFile(file, b, 0600); err != nil {
 			t.Fatal(err)
 		}
-		c, e := config(file)
+		c, e := config(file, false)
 		if (e == nil) != tc.valid {
 			t.Fatal(tc, c, e)
 		}
@@ -181,16 +183,300 @@ func TestArgs(t *testing.T) {
 		}
 	}
 }
-func TestHTTP(t *testing.T) {
+func loginCookie(t *testing.T, h http.Handler, user, pass string) *http.Cookie {
+	t.Helper()
+	lr := httptest.NewRequest("POST", "http://localhost:8888/api/login", strings.NewReader(`{"Name":"`+user+`","Pass":"`+pass+`"}`))
+	lr.Header.Set("Content-Type", "application/json")
+	lw := httptest.NewRecorder()
+	h.ServeHTTP(lw, lr)
+	if lw.Code != 200 {
+		t.Fatalf("login %s: %d %s", user, lw.Code, lw.Body.String())
+	}
+	cookies := lw.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("no session cookie")
+	}
+	return cookies[0]
+}
+
+func TestInitConfig(t *testing.T) {
+	dir := t.TempDir()
+	// 模拟主程序目录下存在 easytier-cli（含版本号的文件名也应命中）
+	if err := os.WriteFile(filepath.Join(dir, "easytier-cli-win-x64-2.7.1.exe"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := detectCli([]string{dir}); !strings.Contains(filepath.Base(got), "easytier-cli") {
+		t.Fatal(got)
+	}
+	path := filepath.Join(dir, "config.json")
+	created, err := initConfig(path, false)
+	if err != nil || !created {
+		t.Fatal(created, err)
+	}
+	if _, e := os.Stat(filepath.Join(dir, "config.json.sample")); e != nil {
+		t.Fatal("sample 未生成", e)
+	}
+	c, e := config(path, false)
+	if e != nil || !strings.Contains(filepath.Base(c.Cli), "easytier-cli") {
+		t.Fatal(c, e)
+	}
+	// 二次运行不重复创建
+	if created, err := initConfig(path, false); created || err != nil {
+		t.Fatal(created, err)
+	}
+	// remote 模式默认监听 0.0.0.0
+	path2 := filepath.Join(dir, "config2.json")
+	if _, err := initConfig(path2, true); err != nil {
+		t.Fatal(err)
+	}
+	c2, e := config(path2, true)
+	if e != nil || c2.Listen != "0.0.0.0:18888" {
+		t.Fatal(c2, e)
+	}
+}
+
+func TestAuth(t *testing.T) {
+	if _, _, err := ensureAccounts(filepath.Join(t.TempDir(), "accounts.json")); err != nil {
+		t.Fatal(err)
+	}
+	app := fake()
+	h := app.handler()
+	// 错误密码 401
+	lw := httptest.NewRecorder()
+	lr := httptest.NewRequest("POST", "http://localhost:8888/api/login", strings.NewReader(`{"Name":"admin","Pass":"bad"}`))
+	lr.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(lw, lr)
+	if lw.Code != 401 {
+		t.Fatal(lw)
+	}
+	adminCookie := loginCookie(t, h, "admin", "admin123")
+	get := func(cookie *http.Cookie, method, target, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, "http://localhost:8888"+target, strings.NewReader(body))
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		h.ServeHTTP(w, r)
+		return w
+	}
+	// 初始 admin 处于强制改密状态，先完成一次改密再执行管理操作
+	if w := get(adminCookie, "POST", "/api/password", `{"Old":"admin123","New":"admin456"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	// 未登录访问 API → 401
+	if w := get(nil, "GET", "/api/accounts", ""); w.Code != 401 {
+		t.Fatal(w)
+	}
+	// admin 列出账号
+	if w := get(adminCookie, "GET", "/api/accounts", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "admin") {
+		t.Fatal(w)
+	}
+	// admin 添加账号
+	if w := get(adminCookie, "POST", "/api/accounts", `{"Action":"add","Name":"ops","Pass":"secret6"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	opsCookie := loginCookie(t, h, "ops", "secret6")
+	// 普通账号无权管理账号
+	if w := get(opsCookie, "POST", "/api/accounts", `{"Action":"add","Name":"x2","Pass":"secret6"}`); w.Code != 403 {
+		t.Fatal(w)
+	}
+	// 普通账号不能删除内置 admin
+	if w := get(opsCookie, "POST", "/api/accounts", `{"Action":"remove","Name":"admin"}`); w.Code != 403 {
+		t.Fatal(w)
+	}
+	// 普通账号修改自己密码
+	if w := get(opsCookie, "POST", "/api/password", `{"Old":"secret6","New":"secret7"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	if w := get(nil, "POST", "/api/login", `{"Name":"ops","Pass":"secret7"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	// admin 重置密码与删除账号
+	if w := get(adminCookie, "POST", "/api/accounts", `{"Action":"reset","Name":"ops","Pass":"secret8"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	if w := get(adminCookie, "POST", "/api/accounts", `{"Action":"remove","Name":"ops"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	// admin 不可删除
+	if w := get(adminCookie, "POST", "/api/accounts", `{"Action":"remove","Name":"admin"}`); w.Code != 400 {
+		t.Fatal(w)
+	}
+}
+
+// TestPasswordReset 验证忘记密码场景：accounts.json 中 salt/hash 被清空或
+// admin 被删除后，启动时自动恢复默认密码 admin123。
+func TestPasswordReset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accounts.json")
+	if _, _, err := ensureAccounts(path); err != nil {
+		t.Fatal(err)
+	}
+	app := fake()
+	h := app.handler()
+	// 模拟手工重置：清空全部密码字段，并追加一个缺密码字段的普通账号
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st accountStore
+	if json.Unmarshal(b, &st) != nil {
+		t.Fatal("accounts.json 解析失败")
+	}
+	for i := range st.Users {
+		st.Users[i].Salt, st.Users[i].Hash = "", ""
+	}
+	st.Users = append(st.Users, User{Name: "plain"})
+	if err := os.WriteFile(path, []byte(string(b[:0])+mustJSON(st)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	created, reset, err := ensureAccounts(path)
+	if err != nil || created || !reset {
+		t.Fatalf("created=%v reset=%v err=%v", created, reset, err)
+	}
+	get := func(cookie *http.Cookie, method, target, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, "http://localhost:8888"+target, strings.NewReader(body))
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		h.ServeHTTP(w, r)
+		return w
+	}
+	// admin 以默认密码登录成功
+	adminCookie := loginCookie(t, h, "admin", "admin123")
+	// 强制改密期间禁止其他 API
+	if w := get(adminCookie, "GET", "/api/accounts", ""); w.Code != 403 || !strings.Contains(w.Body.String(), "请先修改密码") {
+		t.Fatal(w)
+	}
+	// 修改密码后恢复访问
+	if w := get(adminCookie, "POST", "/api/password", `{"Old":"admin123","New":"newpass1"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	if w := get(adminCookie, "GET", "/api/accounts", ""); w.Code != 200 {
+		t.Fatal(w)
+	}
+	// 普通账号重置为默认密码后不强制改密，catalog 返回 mustChange=false
+	plainCookie := loginCookie(t, h, "plain", "admin123")
+	if w := get(plainCookie, "GET", "/api/catalog", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"mustChange":false`) {
+		t.Fatal(w)
+	}
+}
+
+func mustJSON(v any) string {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// TestRoles 验证三级角色权限：viewer 只读、operator 无系统工具写权限、
+// admin 全部；账号管理仅 admin；setrole 即时生效且不能修改自己的角色。
+func TestRoles(t *testing.T) {
+	if _, _, err := ensureAccounts(filepath.Join(t.TempDir(), "accounts.json")); err != nil {
+		t.Fatal(err)
+	}
 	app := fake()
 	app.Demo = true
+	h := app.handler()
+	adminCookie := loginCookie(t, h, "admin", "admin123")
+	get := func(cookie *http.Cookie, method, target, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, "http://localhost:8888"+target, strings.NewReader(body))
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		r.Header.Set("X-EasyTier", "webui")
+		r.Header.Set("Origin", "http://localhost:8888")
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := get(adminCookie, "POST", "/api/password", `{"Old":"admin123","New":"admin456"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	// 创建 viewer / operator；非法角色被拒绝
+	if w := get(adminCookie, "POST", "/api/accounts", `{"Action":"add","Name":"vis","Pass":"secret6","Role":"viewer"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	if w := get(adminCookie, "POST", "/api/accounts", `{"Action":"add","Name":"oper","Pass":"secret6","Role":"operator"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	if w := get(adminCookie, "POST", "/api/accounts", `{"Action":"add","Name":"x9","Pass":"secret6","Role":"superman"}`); w.Code != 400 {
+		t.Fatal(w)
+	}
+	visCookie := loginCookie(t, h, "vis", "secret6")
+	operCookie := loginCookie(t, h, "oper", "secret6")
+	// viewer：只读放行，写操作与账号管理被拒
+	if w := get(visCookie, "POST", "/api/run", `{"Group":"peer","Action":"list","Output":"json"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	if w := get(visCookie, "POST", "/api/run", `{"Group":"connector","Action":"add","Output":"json","Confirm":true,"Values":{"url":"tcp://10.0.0.1:11010"}}`); w.Code != 403 {
+		t.Fatal(w)
+	}
+	if w := get(visCookie, "POST", "/api/accounts", `{"Action":"add","Name":"x9","Pass":"secret6"}`); w.Code != 403 {
+		t.Fatal(w)
+	}
+	// operator：连接管理写操作放行，service / logger 写操作被拒
+	if w := get(operCookie, "POST", "/api/run", `{"Group":"connector","Action":"add","Output":"json","Confirm":true,"Values":{"url":"tcp://10.0.0.1:11010"}}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	if w := get(operCookie, "POST", "/api/run", `{"Group":"service","Action":"stop","Output":"json","Confirm":true,"Values":{"--name":"easytier"}}`); w.Code != 403 {
+		t.Fatal(w)
+	}
+	if w := get(operCookie, "POST", "/api/run", `{"Group":"logger","Action":"set","Output":"json","Confirm":true,"Values":{"level":"debug"}}`); w.Code != 403 {
+		t.Fatal(w)
+	}
+	// setrole：不能修改自己的角色；提升 vis 为 admin 后其会话即时获得权限
+	if w := get(adminCookie, "POST", "/api/accounts", `{"Action":"setrole","Name":"admin","Role":"viewer"}`); w.Code != 400 {
+		t.Fatal(w)
+	}
+	if w := get(adminCookie, "POST", "/api/accounts", `{"Action":"setrole","Name":"vis","Role":"admin"}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	if w := get(visCookie, "POST", "/api/run", `{"Group":"logger","Action":"set","Output":"json","Confirm":true,"Values":{"level":"debug"}}`); w.Code != 200 {
+		t.Fatal(w)
+	}
+	// 账号列表返回角色信息（vis 已被提升为 admin）
+	if w := get(adminCookie, "GET", "/api/accounts", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `{"name":"vis","role":"admin"}`) {
+		t.Fatal(w)
+	}
+}
+func TestHTTP(t *testing.T) {
+	if _, _, err := ensureAccounts(filepath.Join(t.TempDir(), "accounts.json")); err != nil {
+		t.Fatal(err)
+	}
+	app := fake()
+	app.Demo = true
+	h := app.handler()
+	cookie := loginCookie(t, h, "admin", "admin123")
+	// 初始 admin 处于强制改密状态，先完成一次改密
+	{
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "http://localhost:8888/api/password", strings.NewReader(`{"Old":"admin123","New":"admin456"}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(cookie)
+		h.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatal(w)
+		}
+	}
 	for _, origin := range []string{"http://localhost:8888", "http://untrusted.invalid"} {
 		r := httptest.NewRequest("POST", "http://localhost:8888/api/run", strings.NewReader(`{"Group":"peer","Action":"list","Output":"json"}`))
 		r.Header.Set("Origin", origin)
 		r.Header.Set("X-EasyTier", "webui")
 		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(cookie)
 		w := httptest.NewRecorder()
-		app.handler().ServeHTTP(w, r)
+		h.ServeHTTP(w, r)
 		if origin == "http://localhost:8888" {
 			if w.Code != 200 || !strings.Contains(w.Body.String(), "desktop-main") {
 				t.Fatal(w)
@@ -198,6 +484,16 @@ func TestHTTP(t *testing.T) {
 		} else if w.Code != 403 {
 			t.Fatal(w)
 		}
+	}
+	// 未登录调用 /api/run → 401
+	r := httptest.NewRequest("POST", "http://localhost:8888/api/run", strings.NewReader(`{"Group":"peer","Action":"list","Output":"json"}`))
+	r.Header.Set("Origin", "http://localhost:8888")
+	r.Header.Set("X-EasyTier", "webui")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 401 {
+		t.Fatal(w)
 	}
 }
 func TestReject(t *testing.T) {

@@ -25,12 +25,17 @@ import (
 //go:embed static/*
 var assets embed.FS
 
-type Node struct{ Name, Address string }
+type Node struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
 type Config struct {
-	Listen, Cli         string
-	TimeoutSeconds      int
-	AllowServiceChanges bool
-	Nodes               []Node
+	Listen              string   `json:"listen"`
+	Cli                 string   `json:"cli"`
+	TimeoutSeconds      int      `json:"timeoutSeconds"`
+	AllowServiceChanges bool     `json:"allowServiceChanges"`
+	AllowedOrigins      []string `json:"allowedOrigins"`
+	Nodes               []Node   `json:"nodes"`
 }
 type Request struct {
 	Node                                            int
@@ -44,10 +49,11 @@ type Result struct {
 }
 type App struct {
 	Config
-	Demo bool
+	Demo   bool
+	Remote bool
 }
 
-func config(path string) (Config, error) {
+func config(path string, remote bool) (Config, error) {
 	var c Config
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -62,8 +68,12 @@ func config(path string) (Config, error) {
 		return c, errors.New("配置末尾有多余内容")
 	}
 	addr, err := netip.ParseAddrPort(c.Listen)
-	if err != nil || !addr.Addr().IsLoopback() {
-		return c, errors.New("listen 必须是本机回环地址和端口")
+	if err != nil {
+		return c, errors.New("listen 必须是 IP:端口")
+	}
+	// local 模式只允许回环监听；remote 模式（配合端口映射/反向代理）放开
+	if !remote && !addr.Addr().IsLoopback() {
+		return c, errors.New("listen 必须是本机回环地址和端口（远程访问请用 -mode remote）")
 	}
 	if len(c.Nodes) == 0 || c.Cli == "" || c.TimeoutSeconds < 1 || c.TimeoutSeconds > 600 {
 		return c, errors.New("请配置 nodes、cli 和 timeoutSeconds (1–600)")
@@ -73,6 +83,13 @@ func config(path string) (Config, error) {
 		if e != nil || a.Port() == 0 || strings.TrimSpace(n.Name) == "" {
 			return c, fmt.Errorf("无效节点 %q，请填写名称和 IP:端口", n.Name)
 		}
+	}
+	for i, o := range c.AllowedOrigins {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o == "" {
+			return c, fmt.Errorf("allowedOrigins[%d] 为空", i)
+		}
+		c.AllowedOrigins[i] = o
 	}
 	if !filepath.IsAbs(c.Cli) {
 		dir, _ := filepath.Abs(filepath.Dir(path))
@@ -84,6 +101,41 @@ func config(path string) (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// canPerform 判定角色能否执行 catalog 中的某个操作：
+//   - viewer：仅只读操作
+//   - operator：除系统工具写操作（service / logger 组）外的全部
+//   - admin：全部
+func canPerform(role, groupID, actionID string) bool {
+	var grp *Group
+	var act *Action
+	for i := range groups {
+		if groups[i].ID == groupID {
+			grp = &groups[i]
+			for j := range grp.Actions {
+				if grp.Actions[j].ID == actionID {
+					act = &grp.Actions[j]
+					break
+				}
+			}
+			break
+		}
+	}
+	if grp == nil || act == nil {
+		return true // 未知操作交由 build 校验报错
+	}
+	if !act.Write {
+		return true
+	}
+	switch role {
+	case "admin":
+		return true
+	case "operator":
+		return grp.ID != "service" && grp.ID != "logger"
+	default: // viewer 及未知角色
+		return false
+	}
 }
 
 func hasOption(options []string, v string) bool {
@@ -258,20 +310,64 @@ func (app App) handler() http.Handler {
 	mux.Handle("/", http.FileServer(http.FS(sub)))
 	// 手动检查 HTTP 方法，替代 Go 1.22+ 的 "GET /path" 路由模式，
 	// 使 Go 1.20（支持 Windows 7 的最后版本）也能编译本程序。
-	mux.HandleFunc("/api/catalog", func(w http.ResponseWriter, r *http.Request) {
+	sameOrigin := func(r *http.Request) bool {
+		o := strings.TrimRight(r.Header.Get("Origin"), "/")
+		if o == "" {
+			return false
+		}
+		if o == "http://"+r.Host || o == "https://"+r.Host {
+			return true
+		}
+		// 配置文件白名单：remote 模式经端口映射/反向代理后，
+		// 浏览器 Origin 可能与 Host 不一致
+		for _, a := range app.AllowedOrigins {
+			if o == a {
+				return true
+			}
+		}
+		return false
+	}
+	auth := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			user := sessionUser(r)
+			if user == "" {
+				http.Error(w, "未登录", 401)
+				return
+			}
+			if r.URL.Path != "/api/catalog" && userMustChange(user) {
+				http.Error(w, "请先修改密码", 403)
+				return
+			}
+			next(w, r)
+		}
+	}
+	mux.HandleFunc("/api/catalog", auth(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", 405)
 			return
 		}
+		user := sessionUser(r)
+		admin, mustChange := false, false
+		if st, e := loadAccounts(); e == nil {
+			if u := findUser(st, user); u != nil {
+				admin, mustChange = u.Admin, u.MustChange
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"groups": groups, "nodes": app.Nodes, "demo": app.Demo, "service": app.AllowServiceChanges || app.Demo})
-	})
-	mux.HandleFunc("/api/run", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"groups": groups, "nodes": app.Nodes, "demo": app.Demo,
+			"service": app.AllowServiceChanges || app.Demo,
+			"user":    user, "admin": admin, "remote": app.Remote,
+			"role":       sessionRole(r),
+			"mustChange": mustChange,
+		})
+	}))
+	mux.HandleFunc("/api/run", auth(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", 405)
 			return
 		}
-		if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-EasyTier") != "webui" || r.Header.Get("Origin") != "http://"+r.Host {
+		if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-EasyTier") != "webui" || !sameOrigin(r) {
 			http.Error(w, "来源无效", 403)
 			return
 		}
@@ -282,14 +378,32 @@ func (app App) handler() http.Handler {
 			http.Error(w, "参数无效", 400)
 			return
 		}
+		if !canPerform(sessionRole(r), q.Group, q.Action) {
+			http.Error(w, "当前角色无权执行该操作", 403)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(app.run(r.Context(), q))
-	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if err != nil || host != "localhost" && !net.ParseIP(host).IsLoopback() {
-			http.Error(w, "仅允许本机访问", 403)
+	}))
+	mux.HandleFunc("/api/login", app.handleLogin)
+	mux.HandleFunc("/api/logout", requireAuth(handleLogout))
+	mux.HandleFunc("/api/accounts", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			requireAuth(app.handleAccounts)(w, r)
 			return
+		}
+		// 增删账号与重置密码是管理操作，仅管理员可执行
+		requireAdmin(app.handleAccounts)(w, r)
+	})
+	mux.HandleFunc("/api/password", requireAuth(handlePassword))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// local 模式保持回环守卫；remote 模式改为依赖登录认证 + 来源校验
+		if !app.Remote {
+			host, _, err := net.SplitHostPort(r.Host)
+			if err != nil || host != "localhost" && !net.ParseIP(host).IsLoopback() {
+				http.Error(w, "仅允许本机访问", 403)
+				return
+			}
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -297,10 +411,88 @@ func (app App) handler() http.Handler {
 		mux.ServeHTTP(w, r)
 	})
 }
+const sampleConfig = `{
+  "listen": "127.0.0.1:18888",
+  "cli": "easytier-cli",
+  "timeoutSeconds": 30,
+  "allowServiceChanges": false,
+  "allowedOrigins": [],
+  "nodes": [
+    {"name": "本机节点", "address": "127.0.0.1:15888"},
+    {"name": "示例远程节点", "address": "192.0.2.20:15888"}
+  ]
+}
+`
+
+// detectCli 在给定目录中查找文件名含 "easytier-cli" 的可执行文件，
+// 命中多个时优先选择 .exe 后缀（Windows）。
+func detectCli(dirs []string) string {
+	for _, d := range dirs {
+		matches, _ := filepath.Glob(filepath.Join(d, "easytier-cli*"))
+		if len(matches) == 0 {
+			continue
+		}
+		for _, m := range matches {
+			if strings.EqualFold(filepath.Ext(m), ".exe") {
+				return m
+			}
+		}
+		return matches[0]
+	}
+	return ""
+}
+
+// initConfig 首次运行时初始化：config.json 不存在则写入默认配置
+// （cli 字段自动探测主程序所在目录与当前目录），并生成 config.json.sample
+// 模板供参考。返回本次是否新建了配置。
+func initConfig(path string, remote bool) (bool, error) {
+	if _, err := os.Stat(path); err == nil {
+		return false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	dirs := []string{}
+	if exe, e := os.Executable(); e == nil {
+		dirs = append(dirs, filepath.Dir(exe))
+	}
+	dirs = append(dirs, ".")
+	cli := detectCli(dirs)
+	if cli == "" {
+		cli = "easytier-cli" // 交给 PATH / 相对路径解析
+	}
+	listen := "127.0.0.1:18888"
+	if remote {
+		// remote 模式常见部署是端口映射直连，默认监听所有接口
+		listen = "0.0.0.0:18888"
+	}
+	cfg := Config{
+		Listen: listen, Cli: cli, TimeoutSeconds: 30,
+		AllowedOrigins: []string{},
+		Nodes:          []Node{{Name: "本机节点", Address: "127.0.0.1:15888"}},
+	}
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	if err = os.WriteFile(path, append(b, '\n'), 0600); err != nil {
+		return false, err
+	}
+	sample := filepath.Join(filepath.Dir(path), "config.json.sample")
+	if _, e := os.Stat(sample); errors.Is(e, os.ErrNotExist) {
+		os.WriteFile(sample, []byte(sampleConfig), 0644) // 模板尽力而为
+	}
+	return true, nil
+}
+
 func main() {
 	path := flag.String("config", "", "配置文件（默认 config.json）")
 	demo := flag.Bool("demo", false, "使用离线示例，禁止执行 CLI")
+	mode := flag.String("mode", "local", "运行模式：local=仅本机回环访问（默认），remote=允许远程访问（配合端口映射或反向代理）")
 	flag.Parse()
+	remote := *mode == "remote"
+	if !remote && *mode != "local" {
+		log.Fatal("-mode 仅支持 local 或 remote")
+	}
 	if *path == "" {
 		*path = "config.json"
 		if exe, err := os.Executable(); err == nil {
@@ -310,16 +502,39 @@ func main() {
 			}
 		}
 	}
-	c, e := config(*path)
+	if created, err := initConfig(*path, remote); err != nil {
+		log.Fatal("初始化配置失败：", err)
+	} else if created {
+		log.Printf("已生成默认配置 %s（cli 已自动探测），如需调整请修改后重启", *path)
+	}
+	c, e := config(*path, remote)
 	if e != nil {
 		log.Fatal(e)
 	}
-	app := App{c, *demo}
+	// 账号文件优先放主程序所在目录，写不进去时退回当前目录
+	var accountsErr error
+	created, reset := false, false
+	if exe, err := os.Executable(); err == nil {
+		created, reset, accountsErr = ensureAccounts(filepath.Join(filepath.Dir(exe), "accounts.json"))
+	}
+	if accountsErr != nil {
+		created, reset, accountsErr = ensureAccounts("accounts.json")
+	}
+	if accountsErr != nil {
+		log.Fatal("初始化账号文件失败：", accountsErr)
+	}
+	if created {
+		log.Printf("已创建内置管理员账号 admin（初始密码 %s），请立即登录并修改密码！", defaultAdminPass)
+	}
+	if reset {
+		log.Printf("检测到账号密码字段缺失/为空，已重置为默认密码 %s（admin 登录后须强制改密）", defaultAdminPass)
+	}
+	app := App{c, *demo, remote}
 	ln, e := net.Listen("tcp", c.Listen)
 	if e != nil {
 		log.Fatal(e)
 	}
-	log.Printf("EasyTier Web UI  http://%s  demo=%t", ln.Addr(), *demo)
+	log.Printf("EasyTier Web UI  http://%s  demo=%t mode=%s", ln.Addr(), *demo, *mode)
 	s := &http.Server{Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Fatal(s.Serve(ln))
 }

@@ -22,7 +22,7 @@ const paths={
  download:'M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5'
 }
 function icon(id,size=18){return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[id]+'"/></svg>'}
-const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+function esc(s){return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
 const show=x=>x==null||x===''?'—':typeof x==='object'?JSON.stringify(x):String(x)
 let data,g,a,options={Output:'json'},seq=0,pending,timer
 const node=()=>data.nodes[+$('#node').value]
@@ -38,14 +38,23 @@ function field(f){
  if(f.Kind==='textarea')control='<textarea'+attr+'></textarea>'
  return '<label>'+esc(f.Label)+(f.Required?' *':'')+control+'</label>'
 }
-function render(group,action=group.Actions[0]){
+function canWrite(gid){
+ const role=data.role||'operator'
+ if(role==='admin')return true
+ if(role==='viewer')return false
+ return gid!=='service'&&gid!=='logger'
+}
+function allowedActs(g){return g.Actions.filter(x=>!x.Write||canWrite(g.ID))}
+function render(group,action){
+ const acts=allowedActs(group)
+ if(!acts.includes(action))action=acts[0]
  seq++;g=group;a=action
  document.body.classList.remove('open')
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.id===g.ID+'-nav'))
  $('#crumb').innerHTML=esc(g.section)+icon('next',14)+'<b>'+esc(g.Name)+'</b>'
  $('h1').textContent=g.Name
- $('#tabs').innerHTML=g.Actions.length===1?'':g.Actions.map(x=>'<button class="'+(x===a?'active':'')+'">'+esc(x.Label)+'</button>').join('')
- $('#tabs').querySelectorAll('button').forEach((b,i)=>b.onclick=()=>render(g,g.Actions[i]))
+ $('#tabs').innerHTML=acts.length===1?'':acts.map(x=>'<button class="'+(x===a?'active':'')+'">'+esc(x.Label)+'</button>').join('')
+ $('#tabs').querySelectorAll('button').forEach((b,i)=>b.onclick=()=>render(g,acts[i]))
  $('#fields').innerHTML=(a.Fields||[]).map(field).join('')
  let note=''
  if(g.ID==='service')note='系统服务操作作用于运行 Web UI 的计算机，与 RPC 节点选择无关。'+(data.service?'':' 修改已锁定，可在 config.json 中启用 allowServiceChanges。')
@@ -67,6 +76,13 @@ function button(busy){
 }
 async function api(q){
  const response=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json','X-EasyTier':'webui'},body:JSON.stringify(q)})
+ if(response.status===401)location.href='/login.html'
+ if(!response.ok)throw Error(await response.text())
+ return response.json()
+}
+async function accountApi(path,body){
+ const response=body?await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}):await fetch(path)
+ if(response.status===401)location.href='/login.html'
  if(!response.ok)throw Error(await response.text())
  return response.json()
 }
@@ -129,7 +145,7 @@ function cell(k,x,peers){
 function inspect(row){
  $('#detail pre').textContent=JSON.stringify(row,null,2)
  $('#prefill')?.remove()
- const action=g.Actions.find(x=>['remove','revoke'].includes(x.ID))
+ const action=allowedActs(g).find(x=>['remove','revoke'].includes(x.ID))
  if(action&&a.ID==='list'){
   const url=row.url?.url||row.url||row.value||row.listener_url
   const protocol=String(row.protocol??row.socket_type??'').toLowerCase().replace(/^socket_type_/,'')
@@ -197,10 +213,16 @@ function display(raw){
 }
 
 async function init(){
- data=await (await fetch('/api/catalog')).json()
+ const catalogResponse=await fetch('/api/catalog')
+ if(catalogResponse.status===401)location.href='/login.html'
+ data=await catalogResponse.json()
+ if(data.user===undefined||data.user==='')location.href='/login.html'
  $('#demo').hidden=!data.demo
  $('#server').innerHTML=icon('node',16);$('#settings').innerHTML=icon('service');$('#menu').innerHTML=icon('menu')
- $('#term').innerHTML=icon('gen-autocomplete');$('#copyCmd').innerHTML=icon('copy',16)
+ $('#term').innerHTML=icon('gen-autocomplete');$('#copyCmd').innerHTML=icon('copy',16);$('#account').innerHTML=icon('peer',17)+' '+esc(data.user)
+ const roleLabel={viewer:'viewer',operator:'operator',admin:'admin'}
+ $('#who').textContent='当前账号：'+data.user+'（'+(roleLabel[data.role]||'operator')+'）'
+ $('#account').onclick=()=>{$('#adminBox').hidden=!data.admin;if(data.admin)loadUsers();$('#accountDialog').showModal()}
  data.nodes.forEach((n,i)=>$('#node').add(new Option(n.Name+' · '+n.Address,i)))
  $('#node').onchange=()=>{options={...options,InstanceName:'',InstanceID:''};render(g)}
  let section=''
@@ -227,6 +249,55 @@ async function init(){
   if($('#mode').value)options[$('#mode').value]=$('#instance').value.trim()
   $('#options').close();render(g,a)
  }
+ async function loadUsers(){
+  try{
+   const r=await accountApi('/api/accounts')
+   const roleLabel={viewer:'viewer',operator:'operator',admin:'admin'}
+   const list=$('#userList');list.innerHTML=''
+   r.users.forEach(u=>{
+    const li=document.createElement('li');li.innerHTML='<b>'+esc(u.name)+'</b> <small class="pill">'+esc(roleLabel[u.role]||'operator')+'</small>'+(u.name==='admin'?' <small>内置，不可删除</small>':'')+(u.name===data.user?' <small>当前登录</small>':'')
+    if(u.name!=='admin'&&u.name!==data.user){
+     const b=document.createElement('button');b.textContent='删除';b.className='danger'
+     b.onclick=async()=>{if(!confirm('删除账号 '+u.name+'？其会话将在下次请求时失效。'))return
+      try{await accountApi('/api/accounts',{Action:'remove',Name:u.name});toast('账号已删除');loadUsers()}catch(e){toast(e.message)}}
+     li.append(b)
+    }
+    list.append(li)
+   })
+   const names=r.users.map(u=>u.name)
+   const sel=$('#resetForm').elements.name;const cur=sel.value;sel.innerHTML=''
+   names.forEach(u=>{const o=new Option(u,u);sel.add(o)})
+   if(cur)sel.value=cur
+   const rsel=$('#roleForm').elements.name;const rcur=rsel.value;rsel.innerHTML=''
+   names.filter(n=>n!=='admin'&&n!==data.user).forEach(n=>{const o=new Option(n,n);rsel.add(o)})
+   if(rcur)rsel.value=rcur
+  }catch(e){toast(e.message)}
+ }
+ $('#passForm').onsubmit=async e=>{
+  e.preventDefault();const f=e.target
+  if(f.new.value!==f.new2.value){toast('两次输入的新密码不一致');return}
+  try{await accountApi('/api/password',{Old:f.old.value,New:f.new.value});toast('密码已修改');f.reset();if(data.mustChange){data.mustChange=false;$('#forceChange').close()}}catch(err){toast(err.message)}
+ }
+ $('#forceForm').onsubmit=async e=>{
+  e.preventDefault();const f=e.target
+  if(f.new.value!==f.new2.value){toast('两次输入的新密码不一致');return}
+  try{await accountApi('/api/password',{Old:f.old.value,New:f.new.value});toast('密码已修改');data.mustChange=false;f.reset();$('#forceChange').close()}catch(err){toast(err.message)}
+ }
+ $('#forceChange').addEventListener('cancel',e=>e.preventDefault())
+ $('#addForm').onsubmit=async e=>{
+  e.preventDefault();const f=e.target
+  try{await accountApi('/api/accounts',{Action:'add',Name:f.name.value.trim(),Pass:f.pass.value,Role:f.role.value});toast('账号已添加');f.reset();loadUsers()}catch(err){toast(err.message)}
+ }
+ $('#roleForm').onsubmit=async e=>{
+  e.preventDefault();const f=e.target
+  try{await accountApi('/api/accounts',{Action:'setrole',Name:f.name.value,Role:f.role.value});toast('角色已修改');f.reset();loadUsers()}catch(err){toast(err.message)}
+ }
+ $('#resetForm').onsubmit=async e=>{
+  e.preventDefault();const f=e.target
+  try{await accountApi('/api/accounts',{Action:'reset',Name:f.name.value,Pass:f.pass.value});toast('密码已重置');f.reset()}catch(err){toast(err.message)}
+ }
+ $('#logout').onclick=async()=>{try{await accountApi('/api/logout',{})}catch{}location.href='/login.html'}
  render(data.groups[0])
+ if(data.mustChange)$('#forceChange').showModal()
 }
 init().catch(e=>$('#result').textContent='初始化失败，请刷新页面。'+e.message)
