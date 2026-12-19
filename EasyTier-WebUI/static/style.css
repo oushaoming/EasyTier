@@ -6,7 +6,12 @@ button,.target,header,.brand,nav button,.headline,#command,.tools,footer,.check,
 button{justify-content:center;white-space:nowrap;font-weight:500}button:hover{color:var(--blue);background:#f5f8ff}button:disabled{opacity:.55;cursor:wait}
 svg{flex-shrink:0;vertical-align:middle}aside{position:fixed;inset:0 auto 0 0;width:var(--rail);background:white;border-right:1px solid var(--line);z-index:4;display:flex;flex-direction:column}
 .brand,header{height:70px;flex-shrink:0;border-bottom:1px solid var(--line);background:white}
-.brand{padding:0 23px;font-weight:700;letter-spacing:-.7px;font-size:22px;gap:10px}.brand small,#demo{border-radius:5px;color:var(--blue);background:#edf3ff;padding:2px 6px;font-size:11px;letter-spacing:.4px}
+.brand{padding:0 23px;font-weight:700;letter-spacing:-.7px;font-size:22px;gap:10px}.brand small,#demo,#ver{border-radius:5px;color:var(--blue);background:#edf3ff;padding:2px 6px;font-size:11px;letter-spacing:.4px}
+#accountMenu{position:fixed;top:58px;right:14px;z-index:50;display:grid;gap:6px;background:#fff;border:1px solid #e3eaf3;border-radius:10px;box-shadow:0 10px 30px rgba(16,32,64,.16);padding:10px;min-width:150px}
+#accountMenu button{text-align:left;background:none;color:#24304a;border:0;border-radius:7px;padding:9px 12px;font-size:14px}
+#accountMenu button:hover{background:#edf3ff}
+#accountMenu button.danger{color:#c63232}
+#accountMenu button.danger:hover{background:#fdeeee}
 nav{padding:0 13px 16px;overflow:auto;scrollbar-width:thin;scrollbar-color:#e2e8f0 transparent}
 nav div{font-size:12px;color:#8591a6;margin:21px 14px 7px}
 nav button{border:none;color:#506079;width:100%;padding:9px 14px;gap:13px;justify-content:start;margin:1px 0}

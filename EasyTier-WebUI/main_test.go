@@ -85,6 +85,9 @@ func TestConfig(t *testing.T) {
 		{"127.0.0.1:18888", "127.0.0.1:15888", true},
 		{"0.0.0.0:18888", "127.0.0.1:15888", false},
 		{"127.0.0.1:18888", "192.0.2.1:70000", false},
+		{"127.0.0.1:18888", "aming-2.example.com:15888", true},
+		{"127.0.0.1:18888", "ecs_node.example.com:15888", true},
+		{"127.0.0.1:18888", "bad host:15888", false},
 	} {
 		b, _ := json.Marshal(Config{Listen: tc.listen, Cli: "mock-cli", Nodes: []Node{{"test", tc.rpc}}, TimeoutSeconds: 3})
 		if err := os.WriteFile(file, b, 0600); err != nil {
@@ -95,7 +98,115 @@ func TestConfig(t *testing.T) {
 			t.Fatal(tc, c, e)
 		}
 	}
+	// remote 模式下回环监听自动替换为 [::]:端口（配置文件不改写）
+	file2 := filepath.Join(t.TempDir(), "config.json")
+	b, _ := json.Marshal(Config{Listen: "127.0.0.1:18888", Cli: "mock-cli", Nodes: []Node{{"test", "127.0.0.1:15888"}}, TimeoutSeconds: 3})
+	if err := os.WriteFile(file2, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c2, e := config(file2, true)
+	if e != nil || c2.Listen != "[::]:18888" {
+		t.Fatal(c2, e)
+	}
+	raw, _ := os.ReadFile(file2)
+	if !strings.Contains(string(raw), `"listen":"127.0.0.1:18888"`) {
+		t.Fatal("配置文件不应被改写", string(raw))
+	}
 }
+
+// TestConfigLenient 宽松解析：支持 // 与 /* */ 注释（字符串内 tcp:// 不受影响）、
+// 未知字段忽略并提示、缺省字段自动补默认值并提示、nodes 缺失仍报错。
+func TestConfigLenient(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.json")
+	content := `{
+  // 行注释：本机监听
+  "listen": "127.0.0.1:18900",
+  "timeoutSeconds": 10,
+  "legacyField": "将被忽略",
+  "nodes": [
+    /* 块注释：ECS 节点 */
+    {"name": "ECS", "address": "aming-2.example.com:15888"}
+  ]
+}`
+	if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config(file, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Listen != "127.0.0.1:18900" || c.TimeoutSeconds != 10 || len(c.Nodes) != 1 {
+		t.Fatal(c)
+	}
+	joined := strings.Join(c.Notes, "\n")
+	if !strings.Contains(joined, "legacyField") || !strings.Contains(joined, "cli 缺省") {
+		t.Fatal("Notes 提示缺失", c.Notes)
+	}
+	if c.Cli != "easytier-cli" {
+		t.Fatal(c.Cli)
+	}
+	// cli 缺省时相对解析回落到 PATH，占位文件不影响
+	// nodes 缺失仍报错
+	file2 := filepath.Join(dir, "config2.json")
+	if err := os.WriteFile(file2, []byte(`{"listen":"127.0.0.1:18888"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config(file2, false); err == nil || !strings.Contains(err.Error(), "nodes") {
+		t.Fatal("nodes 缺失应报错", err)
+	}
+	// 字符串内的 // 不被当注释剥离
+	file3 := filepath.Join(dir, "config3.json")
+	if err := os.WriteFile(file3, []byte(`{"listen":"127.0.0.1:18888","cli":"mock-cli","timeoutSeconds":3,"nodes":[{"name":"n","address":"127.0.0.1:15888"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config(file3, false); err != nil {
+		t.Fatal(err)
+	}
+	// allowedOrigins 含 "*"：解析通过，但启动日志提示风险
+	file4 := filepath.Join(dir, "config4.json")
+	if err := os.WriteFile(file4, []byte(`{"listen":"127.0.0.1:18888","cli":"mock-cli","timeoutSeconds":3,"allowedOrigins":["*"],"nodes":[{"name":"n","address":"127.0.0.1:15888"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c4, err := config(file4, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(c4.Notes, "\n"), `allowedOrigins 含 "*"`) {
+		t.Fatal("缺少 * 通配警示", c4.Notes)
+	}
+}
+// TestOriginAllowed 来源校验规则：默认 Host 一致放行；白名单支持 "*" 通配、
+// 完整 Origin 精确匹配（兼容旧配置）、仅主机名（忽略协议与端口）、主机:端口。
+func TestOriginAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		origin, host string
+		allowed      []string
+		want         bool
+	}{
+		{"http://aming-2.example.com:22345", "aming-2.example.com:22345", nil, true},  // 默认规则
+		{"https://aming-2.example.com:22345", "aming-2.example.com:22345", nil, true}, // 默认规则
+		{"http://evil.example:22345", "aming-2.example.com:22345", nil, false},
+		{"http://a.com:1", "127.0.0.1:18888", []string{"*"}, true}, // 通配
+		{"null", "127.0.0.1:18888", []string{"*"}, true},
+		{"null", "127.0.0.1:18888", nil, false},
+		{"http://a.com:1234", "127.0.0.1:18888", []string{"http://a.com:1234"}, true},
+		{"http://a.com:9999", "127.0.0.1:18888", []string{"http://a.com:1234"}, false},
+		// 仅主机名：忽略协议与端口
+		{"http://aming-2.example.com:1", "127.0.0.1:18888", []string{"aming-2.example.com"}, true},
+		{"https://AMING-2.EXAMPLE.COM", "127.0.0.1:18888", []string{"aming-2.example.com"}, true},
+		{"http://other.example", "127.0.0.1:18888", []string{"aming-2.example.com"}, false},
+		// 主机:端口：端口须一致，协议可不同
+		{"http://192.168.1.221:22345", "127.0.0.1:18888", []string{"192.168.1.221:22345"}, true},
+		{"https://192.168.1.221:22345", "127.0.0.1:18888", []string{"192.168.1.221:22345"}, true},
+		{"http://192.168.1.221:9999", "127.0.0.1:18888", []string{"192.168.1.221:22345"}, false},
+	} {
+		if got := originAllowed(tc.origin, tc.host, tc.allowed); got != tc.want {
+			t.Fatalf("originAllowed(%q,%q,%v)=%v want %v", tc.origin, tc.host, tc.allowed, got, tc.want)
+		}
+	}
+}
+
 func TestCatalog(t *testing.T) {
 	app := fake()
 	for _, g := range groups {
@@ -219,6 +330,14 @@ func TestInitConfig(t *testing.T) {
 	c, e := config(path, false)
 	if e != nil || !strings.Contains(filepath.Base(c.Cli), "easytier-cli") {
 		t.Fatal(c, e)
+	}
+	// 生成的 config.json 中 cli 应为相对路径（同目录仅文件名，迁移免改配置）
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"cli": "easytier-cli-win-x64-2.7.1.exe"`) || strings.Contains(string(raw), `\\`) {
+		t.Fatal("cli 应写相对路径", string(raw))
 	}
 	// 二次运行不重复创建
 	if created, err := initConfig(path, false); created || err != nil {

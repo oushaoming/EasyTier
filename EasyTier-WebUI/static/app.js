@@ -1,5 +1,8 @@
 'use strict'
 const $=s=>document.querySelector(s)
+// 当前目录前缀（含尾斜杠）：根部署为 "/"，nginx 子路径剥离反代（如 /cli/）下为 "/cli/"。
+// 所有 API 与跳转使用相对路径，使子路径反向代理无需后端感知前缀。
+const BASE=location.pathname.replace(/[^/]*$/,'')
 const paths={
  peer:'M15 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M16 4q6 3 0 7 M17 14q5 1 5 7',
  node:'M3 3h18v7H3z M3 14h18v7H3z M6 6.5h1 M6 17.5h1',
@@ -63,7 +66,7 @@ function render(group,action){
  if(g.ID==='port-forward'&&a.ID==='remove')note='留空目标地址将按协议和监听地址移除规则。'
  $('#notice').innerHTML=note?'<div class="notice">'+note+'</div>':''
  $('#result').innerHTML='';$('#command').hidden=true
- $('#subtitle').textContent=local()?a.Label:(options.InstanceName||options.InstanceID||'默认实例范围')+' · '+node().Address
+ $('#subtitle').textContent=local()?a.Label:(options.InstanceName||options.InstanceID||'默认实例范围')+' · '+node().address
  button(false)
  if(!a.Write&&!['stun','gen-autocomplete','credential','vpn-portal'].includes(g.ID)&&a.ID!=='config')execute()
 }
@@ -75,14 +78,14 @@ function button(busy){
  $('#run').innerHTML=icon(refresh?'refresh':'play',17)+(busy?'处理中…':locked?'修改已锁定':a.Write?a.Label:refresh?'刷新':'执行')
 }
 async function api(q){
- const response=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json','X-EasyTier':'webui'},body:JSON.stringify(q)})
- if(response.status===401)location.href='/login.html'
+ const response=await fetch(BASE+'api/run',{method:'POST',headers:{'Content-Type':'application/json','X-EasyTier':'webui'},body:JSON.stringify(q)})
+ if(response.status===401)location.href=BASE+'login.html'
  if(!response.ok)throw Error(await response.text())
  return response.json()
 }
 async function accountApi(path,body){
  const response=body?await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}):await fetch(path)
- if(response.status===401)location.href='/login.html'
+ if(response.status===401)location.href=BASE+'login.html'
  if(!response.ok)throw Error(await response.text())
  return response.json()
 }
@@ -104,12 +107,12 @@ async function execute(approved){
   if(r.Error)$('#result').innerHTML='<div class="notice error">'+esc(r.Error)+'</div>'
   else if(q.Preview){
    pending={...q,Preview:false,Confirm:true}
-   $('#scope').textContent=(data.demo?'离线演示，不执行真实操作。 ':'')+a.Label+' · '+(local()?'Web UI 所在计算机':node().Name+' ('+node().Address+') · '+(options.InstanceName||options.InstanceID||'默认范围，可能影响多个实例'))
+   $('#scope').textContent=(data.demo?'离线演示，不执行真实操作。 ':'')+a.Label+' · '+(local()?'Web UI 所在计算机':node().name+' ('+node().address+') · '+(options.InstanceName||options.InstanceID||'默认范围，可能影响多个实例'))
    $('#preview').textContent=command(r.Args);$('#confirm').showModal();return
   }
   if(r.Output)display(r.Output)
   else if(!r.Error)$('#result').innerHTML='<div class="panel empty">命令执行成功，无输出</div>'
-  if(!r.Error&&!local())$('#subtitle').textContent=(options.InstanceName||options.InstanceID||'默认实例范围')+' · '+node().Address+' · '+new Date().toLocaleTimeString('zh-CN',{hour12:false})+' 更新'
+  if(!r.Error&&!local())$('#subtitle').textContent=(options.InstanceName||options.InstanceID||'默认实例范围')+' · '+node().address+' · '+new Date().toLocaleTimeString('zh-CN',{hour12:false})+' 更新'
  }catch(e){if(id===seq)$('#result').innerHTML='<div class="notice error">'+esc(e.message)+'</div>'}
  finally{if(id===seq)button(false)}
 }
@@ -213,17 +216,24 @@ function display(raw){
 }
 
 async function init(){
- const catalogResponse=await fetch('/api/catalog')
- if(catalogResponse.status===401)location.href='/login.html'
+ const catalogResponse=await fetch(BASE+'api/catalog')
+ if(catalogResponse.status===401)location.href=BASE+'login.html'
  data=await catalogResponse.json()
- if(data.user===undefined||data.user==='')location.href='/login.html'
+ if(data.user===undefined||data.user==='')location.href=BASE+'login.html'
  $('#demo').hidden=!data.demo
+ if(data.version){$('#ver').textContent='build '+data.version;$('#ver').hidden=false}
  $('#server').innerHTML=icon('node',16);$('#settings').innerHTML=icon('service');$('#menu').innerHTML=icon('menu')
  $('#term').innerHTML=icon('gen-autocomplete');$('#copyCmd').innerHTML=icon('copy',16);$('#account').innerHTML=icon('peer',17)+' '+esc(data.user)
  const roleLabel={viewer:'viewer',operator:'operator',admin:'admin'}
  $('#who').textContent='当前账号：'+data.user+'（'+(roleLabel[data.role]||'operator')+'）'
- $('#account').onclick=()=>{$('#adminBox').hidden=!data.admin;if(data.admin)loadUsers();$('#accountDialog').showModal()}
- data.nodes.forEach((n,i)=>$('#node').add(new Option(n.Name+' · '+n.Address,i)))
+ const menu=$('#accountMenu')
+ $('#account').onclick=e=>{menu.hidden=!menu.hidden}
+ document.addEventListener('click',e=>{if(!menu.hidden&&!menu.contains(e.target)&&!$('#account').contains(e.target))menu.hidden=true})
+ $('#mAdmin').hidden=!data.admin
+ $('#mProfile').onclick=()=>{menu.hidden=true;$('#who').textContent='当前账号：'+data.user+'（'+(roleLabel[data.role]||'operator')+'）';$('#passDialog').showModal()}
+ $('#mAdmin').onclick=()=>{menu.hidden=true;loadUsers();$('#accountDialog').showModal()}
+ $('#mLogout').onclick=async()=>{menu.hidden=true;try{await accountApi(BASE+'api/logout',{})}catch{}location.href=BASE+'login.html'}
+ data.nodes.forEach((n,i)=>$('#node').add(new Option(n.name+' · '+n.address,i)))
  $('#node').onchange=()=>{options={...options,InstanceName:'',InstanceID:''};render(g)}
  let section=''
  data.groups.forEach(group=>{
@@ -251,7 +261,7 @@ async function init(){
  }
  async function loadUsers(){
   try{
-   const r=await accountApi('/api/accounts')
+   const r=await accountApi(BASE+'api/accounts')
    const roleLabel={viewer:'viewer',operator:'operator',admin:'admin'}
    const list=$('#userList');list.innerHTML=''
    r.users.forEach(u=>{
@@ -259,7 +269,7 @@ async function init(){
     if(u.name!=='admin'&&u.name!==data.user){
      const b=document.createElement('button');b.textContent='删除';b.className='danger'
      b.onclick=async()=>{if(!confirm('删除账号 '+u.name+'？其会话将在下次请求时失效。'))return
-      try{await accountApi('/api/accounts',{Action:'remove',Name:u.name});toast('账号已删除');loadUsers()}catch(e){toast(e.message)}}
+      try{await accountApi(BASE+'api/accounts',{Action:'remove',Name:u.name});toast('账号已删除');loadUsers()}catch(e){toast(e.message)}}
      li.append(b)
     }
     list.append(li)
@@ -276,27 +286,26 @@ async function init(){
  $('#passForm').onsubmit=async e=>{
   e.preventDefault();const f=e.target
   if(f.new.value!==f.new2.value){toast('两次输入的新密码不一致');return}
-  try{await accountApi('/api/password',{Old:f.old.value,New:f.new.value});toast('密码已修改');f.reset();if(data.mustChange){data.mustChange=false;$('#forceChange').close()}}catch(err){toast(err.message)}
+  try{await accountApi(BASE+'api/password',{Old:f.old.value,New:f.new.value});toast('密码已修改，请重新登录');f.reset();await accountApi(BASE+'api/logout',{}).catch(()=>{});location.href=BASE+'login.html'}catch(err){toast(err.message)}
  }
  $('#forceForm').onsubmit=async e=>{
   e.preventDefault();const f=e.target
   if(f.new.value!==f.new2.value){toast('两次输入的新密码不一致');return}
-  try{await accountApi('/api/password',{Old:f.old.value,New:f.new.value});toast('密码已修改');data.mustChange=false;f.reset();$('#forceChange').close()}catch(err){toast(err.message)}
+  try{await accountApi(BASE+'api/password',{Old:f.old.value,New:f.new.value});toast('密码已修改，请重新登录');data.mustChange=false;f.reset();await accountApi(BASE+'api/logout',{}).catch(()=>{});location.href=BASE+'login.html'}catch(err){toast(err.message)}
  }
  $('#forceChange').addEventListener('cancel',e=>e.preventDefault())
  $('#addForm').onsubmit=async e=>{
   e.preventDefault();const f=e.target
-  try{await accountApi('/api/accounts',{Action:'add',Name:f.name.value.trim(),Pass:f.pass.value,Role:f.role.value});toast('账号已添加');f.reset();loadUsers()}catch(err){toast(err.message)}
+  try{await accountApi(BASE+'api/accounts',{Action:'add',Name:f.name.value.trim(),Pass:f.pass.value,Role:f.role.value});toast('账号已添加');f.reset();loadUsers()}catch(err){toast(err.message)}
  }
  $('#roleForm').onsubmit=async e=>{
   e.preventDefault();const f=e.target
-  try{await accountApi('/api/accounts',{Action:'setrole',Name:f.name.value,Role:f.role.value});toast('角色已修改');f.reset();loadUsers()}catch(err){toast(err.message)}
+  try{await accountApi(BASE+'api/accounts',{Action:'setrole',Name:f.name.value,Role:f.role.value});toast('角色已修改');f.reset();loadUsers()}catch(err){toast(err.message)}
  }
  $('#resetForm').onsubmit=async e=>{
   e.preventDefault();const f=e.target
-  try{await accountApi('/api/accounts',{Action:'reset',Name:f.name.value,Pass:f.pass.value});toast('密码已重置');f.reset()}catch(err){toast(err.message)}
+  try{await accountApi(BASE+'api/accounts',{Action:'reset',Name:f.name.value,Pass:f.pass.value});toast('密码已重置');f.reset()}catch(err){toast(err.message)}
  }
- $('#logout').onclick=async()=>{try{await accountApi('/api/logout',{})}catch{}location.href='/login.html'}
  render(data.groups[0])
  if(data.mustChange)$('#forceChange').showModal()
 }

@@ -3,7 +3,7 @@
 <body>
 <aside><div class="brand"><svg width="34" height="34" viewBox="0 0 36 36"><rect width="36" height="36" fill="#2663ed" rx="10"/><path stroke="#fff" stroke-width="2.4" fill="none" d="M10 12L26 9 16 26Z"/><g fill="white"><circle cx="10" cy="12" r="3.8"/><circle cx="26" cy="9" r="3.8"/><circle cx="16" cy="26" r="3.8"/></g></svg>EasyTier <small>CLI</small></div><nav></nav></aside>
 <div id="shade"></div>
-<main><header><button id="menu" aria-label="菜单"></button><div id="crumb"></div><span class="grow"></span><span id="demo" hidden>离线演示</span><label class="target"><span id="server"></span><select aria-label="目标节点" id="node"></select></label><button id="account" title="账号与登录"></button><button id="settings" title="实例与全局参数"></button></header>
+<main><header><button id="menu" aria-label="菜单"></button><div id="crumb"></div><span class="grow"></span><span id="demo" hidden>离线演示</span><span id="ver" hidden title="编译版本号"></span><label class="target"><span id="server"></span><select aria-label="目标节点" id="node"></select></label><button id="account" title="账号与登录"></button><button id="settings" title="实例与全局参数"></button></header>
 <section>
 <div class="headline"><div><h1></h1><div id="subtitle"></div></div><button id="run" class="primary"></button></div>
 <div id="notice"></div><div id="tabs"></div>
@@ -20,20 +20,23 @@
 <footer><button type="button" data-close>取消</button><button class="primary">应用</button></footer></form></dialog>
 <dialog id="confirm"><h2>确认修改</h2><p id="scope"></p><pre id="preview"></pre><footer><button data-close>取消</button><button id="approve" class="danger">确认执行</button></footer></dialog>
 <dialog id="detail"><h2>记录详情</h2><pre></pre><footer><button data-close>关闭</button></footer></dialog>
-<dialog id="accountDialog"><h2>账号</h2><p class="sub" id="who"></p>
+<dialog id="passDialog"><h2>个人中心</h2><p class="sub" id="who"></p>
 <form id="passForm"><h3>修改我的密码</h3>
 <label>当前密码<input type="password" name="old" required autocomplete="current-password"></label>
 <label>新密码<input type="password" name="new" required minlength="6" autocomplete="new-password"></label>
 <label>确认新密码<input type="password" name="new2" required minlength="6" autocomplete="new-password"></label>
 <footer><button type="button" data-close>关闭</button><button class="primary">修改密码</button></footer></form>
-<div id="adminBox" hidden>
-<h3>账号管理（管理员）</h3>
+</dialog>
+<dialog id="accountDialog"><h2>账户管理</h2>
+<div id="adminBox">
+<h3>账号列表</h3>
 <ul id="userList" class="users"></ul>
-<form id="addForm"><label>新账号名<input name="name" required pattern="[A-Za-z0-9_-]{2,32}" title="2-32 位字母、数字、下划线或短横线"></label><label>初始密码<input type="password" name="pass" required minlength="6" autocomplete="new-password"></label><label>角色<select name="role" title="如需 admin 角色请创建后使用「修改角色」提升"><option value="operator">operator（日常运维）</option><option value="viewer">viewer（只读监控）</option></select></label><footer><button class="primary">添加账号</button></footer></form>
-<form id="roleForm"><label>目标账号<select name="name" required></select></label><label>新角色<select name="role"><option value="operator">operator（日常运维）</option><option value="viewer">viewer（只读监控）</option><option value="admin">admin（全部权限）</option></select></label><footer><button>修改角色</button></footer></form>
-<form id="resetForm"><label>重置目标<select name="name" required></select></label><label>新密码<input type="password" name="pass" required minlength="6" autocomplete="new-password"></label><footer><button>重置密码</button></footer></form>
-<footer><button type="button" id="logout" class="danger">退出登录</button></footer>
+<form id="addForm"><h3>添加账号</h3><label>新账号名<input name="name" required pattern="[A-Za-z0-9_-]{2,32}" title="2-32 位字母、数字、下划线或短横线"></label><label>初始密码<input type="password" name="pass" required minlength="6" autocomplete="new-password"></label><label>角色<select name="role" title="如需 admin 角色请创建后使用「修改角色」提升"><option value="operator">operator（日常运维）</option><option value="viewer">viewer（只读监控）</option></select></label><footer><button class="primary">添加账号</button></footer></form>
+<form id="roleForm"><h3>修改角色</h3><label>目标账号<select name="name" required></select></label><label>新角色<select name="role"><option value="operator">operator（日常运维）</option><option value="viewer">viewer（只读监控）</option><option value="admin">admin（全部权限）</option></select></label><footer><button>修改角色</button></footer></form>
+<form id="resetForm"><h3>重置密码</h3><label>重置目标<select name="name" required></select></label><label>新密码<input type="password" name="pass" required minlength="6" autocomplete="new-password"></label><footer><button>重置密码</button></footer></form>
+<footer><button type="button" data-close>关闭</button></footer>
 </div></dialog>
+<div id="accountMenu" hidden><button id="mProfile">个人中心</button><button id="mAdmin" hidden>账户管理</button><button id="mLogout" class="danger">退出</button></div>
 <dialog id="forceChange"><h2>请修改默认密码</h2>
 <p class="sub">检测到账号密码已重置为默认值，必须修改密码后才能继续使用。</p>
 <form id="forceForm">

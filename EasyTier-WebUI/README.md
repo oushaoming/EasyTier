@@ -12,16 +12,19 @@
 
 ```bash
 # Windows x64（Win7 SP1+ 兼容，必须用 Go 1.20.x 工具链）
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o easytier-webui-win7-x64.exe .
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.buildVersion=$(date +%Y%m%d.%H%M)" -o easytier-webui-win7-x64.exe .
 
 # Linux x64
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o easytier-webui-linux-x64 .
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.buildVersion=$(date +%Y%m%d.%H%M)" -o easytier-webui-linux-x64 .
 
-# 其他平台示例（按需）
+# 其他平台示例（按需，ldflags 同上可注入编译时间作为版本号）
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o easytier-webui-linux-arm64 .   # ARM 服务器/树莓派
 GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0 go build -o easytier-webui-linux-mipsle .  # MIPS 路由器
 GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o easytier-webui-macos-arm64 .  # Apple Silicon
 ```
+
+编译版本号说明：`-X main.buildVersion=<构建时间>` 注入后，`-version` 参数、
+启动日志和页面右上角徽标都会显示（不注入则显示 `dev`）。
 
 若无 Go 环境，可用 Docker 一条命令完成（含 Win7 目标，注意 Toolbox 类 VM 需
 `--security-opt seccomp=unconfined`，否则 Go 运行时 `pthread_create` 被拦截）：
@@ -60,6 +63,8 @@ docker run --rm --security-opt seccomp=unconfined -v "$PWD":/src -w /src \
 
 程序默认优先读取可执行文件旁的 `config.json`，其次读取当前目录。也可用 `-config D:/tools/ui.json` 指定。改完配置后重启 Web UI 并刷新网页。
 
+配置解析较宽松：支持 `//` 行注释与 `/* */` 块注释（字符串值内的 `//` 如 `tcp://` 不受影响）；未知字段自动忽略；`listen`/`cli`/`timeoutSeconds` 缺省时自动补默认值（`127.0.0.1:18888` / `easytier-cli` / `30`），`nodes` 必填。以上处理都会在启动日志中以"配置提示"打印。
+
 随附配置默认查找 easytier-cli。若需指定完整路径，请修改 `cli`，或将它设为 `easytier-cli` 并把 CLI 放在配置旁或 PATH 目录中。Windows 路径可使用正斜杠。
 
 ```json
@@ -80,8 +85,29 @@ docker run --rm --security-opt seccomp=unconfined -v "$PWD":/src -w /src \
 - 右上角参数按钮可选实例名称或 UUID、JSON 或 table 输出、详细模式和禁用列截断。默认范围由 CLI 决定，可能涉及多个实例。修改前请在确认框核对范围。
 - `timeoutSeconds` 允许 1 到 600 秒。STUN 可能用时约 25 秒。请求超时后，先查询实际状态再决定是否重试。
 - `allowServiceChanges` 默认关闭，仅限制系统服务修改。开启后允许安装、卸载、启动和停止 Web UI 所在计算机的服务，可能需要管理员权限。安装时 Core 参数每行一个，参数名和值分行，不要加 shell 引号。STUN 也从本机发起。
-- `allowedOrigins` 是 Origin 校验白名单（数组）。经端口映射或反向代理部署时（`-mode remote`），把对外访问地址加入其中，如 `"https://aming-2.vicp.vip:22349"`。
+- `allowedOrigins` 是 Origin 校验白名单（数组），用于 remote 模式经端口映射/反向代理后浏览器 Origin 与 Host 不一致的场景。支持四种写法：`"*"` 允许所有来源（削弱 CSRF 防护，启动日志会提示，仅建议临时调试）；完整 Origin（如 `"http://aming-2.example.com:22349"`）精确匹配，兼容旧配置；**仅主机名**（如 `"192.168.1.221"`、`"aming-2.example.com"`）匹配该主机任意协议与端口，动态端口映射变化后无需改配置；`主机:端口`（如 `"192.168.1.221:22345"`）匹配该主机的指定端口。空数组时使用默认规则（Origin 与访问地址一致即放行）。
 - 写操作先预览再确认。命令预览用于核对参数，后端直接执行参数数组，不使用 shell。运行配置、VPN 门户和凭证可能含有敏感内容，请妥善保存导出文件。
+
+## 子路径反向代理（nginx）
+
+前端所有 API 请求与页面跳转均使用相对路径（基于当前目录推导），因此支持 nginx 子路径剥离反代，无需任何后端配置；根路径直连部署不受影响。例如把 `http://主机:22345/cli/` 代理到本机 18888：
+
+```nginx
+location = /cli { return 301 /cli/; }   # 无斜杠入口跳转（可选）
+location /cli/ {
+    proxy_pass   http://127.0.0.1:18888/;   # 尾斜杠：剥离 /cli 前缀
+    proxy_set_header Host $http_host;       # 关键：透传含端口的 Host，来源校验直接通过
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+}
+```
+
+- `proxy_pass` 尾斜杠是剥前缀写法：`/cli/api/catalog` → 后端 `/api/catalog`。
+- `Host` 必须用 `$http_host`（含端口）。若用默认值或 `$host`（不含端口），来源校验会失败，需改为在 `allowedOrigins` 中加入对外访问地址（如 `"http://aming-2.example.com:22345"`）。
+- 请通过 `/cli/`（带斜杠）或上面的 301 跳转访问，`/cli` 裸路径会被代理到后端根路径导致相对资源 404。
+- 服务端须以 `-mode remote` 运行；会话 Cookie `Path=/` 对子路径天然有效。
 
 ## 功能范围
 
